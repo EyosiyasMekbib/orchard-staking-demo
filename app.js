@@ -287,6 +287,7 @@ function renderTrade() {
   }
   $("submit").disabled = state.busy || amount === null || (staking && state.pool.paused);
   $("faucet").disabled = state.busy || !state.user;
+  $("disconnect").disabled = state.busy;
 }
 
 function setStatus(text, hash) {
@@ -401,7 +402,39 @@ async function useAccount(account) {
   $("connect").textContent = `${account.slice(0, 6)}…${account.slice(-4)}`;
   $("connect").title = account;
   $("connect").classList.add("connected");
+  $("disconnect").hidden = false;
   await refresh();
+}
+
+// Some wallets keep their permission after a disconnect. This stops the page using it again
+// until the user presses Connect. Storage can be blocked, which only loses the reminder.
+const DISCONNECTED_KEY = "staking.disconnected";
+function rememberDisconnect(value) {
+  try {
+    if (value) localStorage.setItem(DISCONNECTED_KEY, "1");
+    else localStorage.removeItem(DISCONNECTED_KEY);
+  } catch { /* storage blocked */ }
+}
+function wasDisconnected() {
+  try { return localStorage.getItem(DISCONNECTED_KEY) === "1"; } catch { return false; }
+}
+
+async function disconnect() {
+  if (state.busy || !state.account) return;
+  rememberDisconnect(true);
+  state.account = null; // before revoking, so the wallet's own event does not reload the page
+  state.user = null;
+  $("amount").value = "";
+  $("connect").textContent = "Connect wallet";
+  $("connect").removeAttribute("title");
+  $("connect").classList.remove("connected");
+  $("disconnect").hidden = true;
+  $("connect").focus();
+  setStatus("Wallet disconnected");
+  const refreshed = refresh(); // also discards any read still running for the old account
+  render();
+  await wallet()?.request({ method: "wallet_revokePermissions", params: [{ eth_accounts: {} }] }).catch(() => {});
+  await refreshed;
 }
 
 async function connect() {
@@ -418,6 +451,7 @@ async function connect() {
     if (!account) return;
     await ensureChain(w);
     setStatus("");
+    rememberDisconnect(false);
     await useAccount(account);
   } catch (error) {
     setStatus(`Connect failed: ${reason(error)}`);
@@ -441,6 +475,7 @@ async function start() {
   $("faucet").hidden = !config.demoFaucet;
 
   $("connect").addEventListener("click", connect);
+  $("disconnect").addEventListener("click", disconnect);
   $("tabStake").addEventListener("click", () => selectTab("stake"));
   $("tabWithdraw").addEventListener("click", () => selectTab("withdraw"));
   $("amount").addEventListener("input", renderTrade);
@@ -485,8 +520,8 @@ async function start() {
   const w = wallet();
   state.noWallet = !w;
   renderNotice();
-  if (w) {
-    watchWallet(w);
+  if (w) watchWallet(w);
+  if (w && !wasDisconnected()) {
     // Restores an earlier connection without opening the wallet.
     const [account] = await w.request({ method: "eth_accounts" }).catch(() => []);
     if (account && !state.account) await useAccount(account);
